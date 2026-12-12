@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
     "folder_drop_controller.mjs",
     "folder_drop_event_path.mjs",
     "upload_operation.mjs",
+    "upload_dialog.mjs",
+    "process_uploads.mjs",
 ])
 def test_folder_drop_js(script):
     node = shutil.which("node")

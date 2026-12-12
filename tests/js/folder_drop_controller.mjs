@@ -25,15 +25,16 @@ const result = await esbuild.build({
 const mod = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 const makeDir = (name, children = []) => ({name,isDirectory:true,createReader(){let done=false; return {readEntries(ok){ok(done ? [] : (done=true, children));}}}});
 const makeFile = name => ({name,isFile:true,file(ok){ok({name,size:3})}});
-function setup({ remote=false, conflict=false, deny=false, fail=false, symlink=false, cancel=false, remoteListing=null } = {}) {
+function setup({ remote=false, conflict=false, deny=false, fail=false, symlink=false, cancel=false, remoteListing=null, chooseAll=false, existingDirs=[] } = {}) {
   const dirs = new Set([remote ? '/dest' : 'dest']);
+  for (const dir of existingDirs) dirs.add(dir);
   const written = [];
   const progress = [];
   const prompts = [];
   const h = globalThis.harness = {
     events: [], toasts: [], refreshed: 0,
     progress(options) { h.options=options; return { update(){}, finish: x=>progress.push(['finish',x]), fail:(...x)=>progress.push(['fail',...x]), cancel:x=>progress.push(['cancel',x]) }; },
-    async confirm(options) { prompts.push(options); return !(deny && prompts.length > 1); },
+    async confirm(options) { prompts.push(options); return chooseAll && prompts.length === 2 ? "all" : !(deny && prompts.length > 1); },
     async fetch(url, options={}) {
       let body = options.body ? JSON.parse(options.body) : null;
       if (body && (body.action === 'sftp_mkdir' || body.action === 'create_folder')) { dirs.add(body.path); return {success:true}; }
@@ -112,6 +113,23 @@ for (const remote of [false,true]) {
   assert.equal(h.events[0][0],'ui:process-uploads');
   assert.equal(h.events[0][1].files[0],single);
   assert.equal(mod.handleExternalUploadDrop({items:[],files:[]},'dest'),false);
+}
+for (const remote of [false, true]) {
+  const {written,prompts,progress} = setup({remote, conflict:true, chooseAll:true});
+  await mod.processFolderDrop([makeFile('a.txt'), makeFile('b.txt')], remote ? 'sftp://conn/dest' : 'dest');
+  assert.deepEqual(written.map(x=>x.overwrite), [false,true,false,true]);
+  assert.equal(prompts.length, 2, 'overwrite all should suppress subsequent conflict prompts');
+  assert.equal(progress.at(-1)[0], 'finish');
+}
+for (const remote of [false, true]) {
+  const base = remote ? '/dest' : 'dest';
+  const ctx = setup({remote, conflict:true, chooseAll:true, existingDirs:[`${base}/folder`, `${base}/folder/nested`]});
+  await mod.processFolderDrop([makeDir('folder',[makeDir('nested',[makeFile('a.txt')]),makeFile('b.txt')])], remote ? 'sftp://conn/dest' : 'dest');
+  assert.equal(ctx.prompts.length, 2, 'all at folder conflict covers nested folders and files');
+  assert.deepEqual(ctx.written.map(x=>x.overwrite), [false,true,false,true]);
+  const next = setup({remote, conflict:true});
+  await mod.processFolderDrop([makeFile('a.txt')], remote ? 'sftp://conn/dest' : 'dest');
+  assert.equal(next.prompts.length, 2, 'a separate upload asks again');
 }
 if (process.env.SFTP_ACTUAL_LISTING) {
   const actual = JSON.parse(process.env.SFTP_ACTUAL_LISTING);

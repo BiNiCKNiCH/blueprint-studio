@@ -79,6 +79,8 @@
   "modal.delete_title": "Element löschen",
   "modal.file_exists_message": "Die Datei '{name}' existiert bereits. Möchten Sie sie überschreiben?",
   "modal.folder_exists_message": "Der Ordner \"{name}\" existiert bereits. Möchten Sie die Inhalte zusammenführen oder den gesamten Ordner ersetzen?",
+  "modal.overwrite_all": "Alles überschreiben",
+  "modal.overwrite_all_scope": "Für diesen Upload werden weitere bestehende Dateien überschrieben und bestehende Ordner zusammengeführt. Konflikte beim Entpacken von ZIP-Dateien werden separat bestätigt.",
   "modal.folder_exists_title": "Ordner Existiert Bereits",
   "modal.merge": "Zusammenführen",
   "modal.move_confirm": "Verschieben",

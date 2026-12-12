@@ -289,6 +289,8 @@ export function resetModalToDefault() {
     const modal = document.getElementById("modal");
     const modalFooter = document.querySelector(".modal-footer");
 
+    document.getElementById("modal-extra-choice")?.remove();
+
     // Reset modal body to default
     if (modalBody) {
       modalBody.innerHTML = defaultModalBodyHtml();
@@ -324,8 +326,12 @@ export function resetModalToDefault() {
       modalFooter.style.display = "";
     }
 
-    // Clear any callback
-    modalCallback = null;
+    // A replacement must settle the previous caller before taking ownership.
+    if (modalCallback) {
+      const previous = modalCallback;
+      modalCallback = null;
+      previous(null);
+    }
 }
 
 export function showModal(options) {
@@ -342,9 +348,12 @@ export function showModal(options) {
         confirmText = t("modal.confirm_button"), 
         cancelText = t("modal.cancel_button"),
         isDanger = false,
+        extraText = null,
+        signal = null,
         danger = false // support both names
     } = options;
 
+    if (signal?.aborted) return Promise.resolve(null);
     const useDanger = isDanger || danger;
     const usePlaceholder = placeholder || inputPlaceholder;
     const useValue = value || inputValue || "";
@@ -357,6 +366,21 @@ export function showModal(options) {
     elements.modalCancel.textContent = cancelText || "";
     elements.modalConfirm.className = useDanger ? "modal-btn danger" : "modal-btn primary";
     elements.modalCancel.className = "modal-btn secondary";
+
+    if (extraText) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.id = "modal-extra-choice";
+      button.className = "modal-btn danger";
+      button.textContent = extraText;
+      button.addEventListener("click", () => {
+        closeDialog(elements.modalOverlay);
+        const callback = modalCallback;
+        modalCallback = null;
+        callback?.("all");
+      });
+      elements.modalConfirm.parentNode.insertBefore(button, elements.modalConfirm);
+    }
 
     // Hide cancel button if cancelText is not provided
     elements.modalCancel.style.display = cancelText ? "" : "none";
@@ -404,13 +428,22 @@ export function showModal(options) {
     }
 
     return new Promise((resolve) => {
-      modalCallback = resolve;
+      const onAbort = () => {
+        if (modalCallback === finish) hideModal();
+      };
+      const finish = value => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(value);
+      };
+      modalCallback = finish;
+      signal?.addEventListener("abort", onAbort, { once: true });
+      if (signal?.aborted) onAbort();
     });
 }
 
 export function showConfirmDialog(options) {
-    const { title, message, confirmText = t("modal.confirm_button"), cancelText = t("modal.cancel_button"), isDanger = false } = options;
-    return showModal({ title, message, confirmText, cancelText, isDanger });
+    const { title, message, confirmText = t("modal.confirm_button"), cancelText = t("modal.cancel_button"), isDanger = false, extraText = null, signal = null } = options;
+    return showModal({ title, message, confirmText, cancelText, isDanger, extraText, signal });
 }
 
 export function hideModal() {

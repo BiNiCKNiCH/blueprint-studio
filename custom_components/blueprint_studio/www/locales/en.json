@@ -79,6 +79,8 @@
   "modal.delete_title": "Delete Item",
   "modal.file_exists_message": "The file '{name}' already exists. Do you want to overwrite it?",
   "modal.folder_exists_message": "The folder '{name}' already exists. Do you want to merge the contents or replace the entire folder?",
+  "modal.overwrite_all": "Overwrite all",
+  "modal.overwrite_all_scope": "For this upload, overwrite remaining existing files and merge existing folders. ZIP extraction conflicts are confirmed separately.",
   "modal.folder_exists_title": "Folder Already Exists",
   "modal.move_confirm": "Move",
   "modal.move_file_title": "Move File",

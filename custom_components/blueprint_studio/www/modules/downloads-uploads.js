@@ -7,9 +7,9 @@ import { eventBus } from './event-bus.js';
 import { API_BASE, STREAM_BASE, UPLOAD_BASE } from './constants.js';
 import { 
   showToast, 
-  showConfirmDialog,
   showModal
 } from './ui.js';
+import { confirmUploadDialog, queueUploadDialog } from './upload-dialog.js';
 import { isTextFile } from './utils.js';
 import { createZipProgressId, startUploadProgress, startZipProgress } from './zip-progress.js';
 import { startOperationFeedback } from './feedback-service.js';
@@ -78,7 +78,7 @@ async function confirmUploadDestination({ count, isSftp, connId, path, folderArc
   const itemLabel = folderArchive
     ? t('transfer.this_zip')
     : t(count === 1 ? 'transfer.file_count.one' : 'transfer.file_count.other', { count });
-  return showConfirmDialog({
+  return confirmUploadDialog({
     title: folderArchive ? t('transfer.upload_folder_title') : t('transfer.upload_files_title'),
     message: `${uploadDestinationMarkup({ isSftp, connId, path })}${t('transfer.upload_question', { item: itemLabel })}`,
     confirmText: t('menu.upload'),
@@ -335,10 +335,15 @@ export function triggerUpload() {
  * Prompts user when a folder already exists during upload
  * @returns {Promise<string|null>} 'merge', 'replace', or null (cancel)
  */
-async function promptFolderConflict(folderName) {
+async function promptFolderConflict(folderName, allowAll = false, signal = null) {
+  return queueUploadDialog(() => showFolderConflict(folderName, allowAll, signal), signal);
+}
+
+async function showFolderConflict(folderName, allowAll = false, signal = null) {
     const html = `
         <div style="margin-bottom: 16px; line-height: 1.5;">
-            ${t("modal.folder_exists_message", { name: folderName })}
+            ${t("modal.folder_exists_message", { name: escapeMarkup(folderName) })}
+            ${allowAll ? `<p>${escapeMarkup(t("modal.overwrite_all_scope"))}</p>` : ""}
         </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
             <button id="btn-folder-merge" class="modal-btn primary" style="width: 100%;">${t("modal.merge")}</button>
@@ -351,7 +356,9 @@ async function promptFolderConflict(folderName) {
             title: t("modal.folder_exists_title"),
             message: html,
             confirmText: null, // We use custom buttons
-            cancelText: t("modal.cancel_button")
+            cancelText: t("modal.cancel_button"),
+            extraText: allowAll ? t("modal.overwrite_all") : null,
+            signal
         });
 
         // Add listeners to custom buttons
@@ -385,7 +392,8 @@ async function promptFolderConflict(folderName) {
         }, 50);
 
         modalPromise.then(res => {
-            if (res === null) resolve(null);
+            clearInterval(checkButtons);
+            if (res === null || res === "all") resolve(res);
         });
     });
 }
@@ -465,6 +473,19 @@ export async function processUploads(files, targetFolder = null) {
     basePath = state.lazyLoadingEnabled ? (state.currentNavigationPath || "") : (state.currentFolderPath || "");
   }
   
+  let overwriteAll = false;
+  const confirmFileConflict = async name => {
+    if (overwriteAll) return !uploadController.signal.aborted;
+    const choice = await confirmUploadDialog({
+      title: t("modal.file_exists_title"),
+      message: t("modal.file_exists_message", { name: escapeMarkup(name) }) + `<p>${escapeMarkup(t("modal.overwrite_all_scope"))}</p>`,
+      confirmText: t("modal.overwrite"), cancelText: t("modal.cancel_button"),
+      isDanger: true, extraText: t("modal.overwrite_all"),
+    }, uploadController.signal);
+    if (uploadController.signal.aborted) return false;
+    if (choice === "all") overwriteAll = true;
+    return Boolean(choice);
+  };
   let processedCount = 0;
   let successCount = 0;
   const totalFiles = uploadFiles.length;
@@ -500,13 +521,14 @@ export async function processUploads(files, targetFolder = null) {
 
       // ZIP extraction logic (Local and SFTP)
       if (isZip) {
-        const unzip = await showConfirmDialog({
+        const unzip = await confirmUploadDialog({
           title: t("modal.unzip_title"),
           message: t("modal.unzip_message", { name: file.name }),
           confirmText: t("modal.unzip_button"),
           cancelText: t("modal.upload_only"),
           isDanger: false
-        });
+        }, uploadController.signal);
+        if (uploadController.signal.aborted) break;
 
         if (unzip) {
           const targetDir = isSftp ? remoteBaseDir : basePath;
@@ -529,7 +551,10 @@ export async function processUploads(files, targetFolder = null) {
             );
             
             if (result && result.status === 409) {
-                const mode = await promptFolderConflict(result.folder_name || folderName);
+                const choice = await promptFolderConflict(result.folder_name || folderName, false, uploadController.signal);
+                if (uploadController.signal.aborted) break;
+                if (choice === "all") overwriteAll = true;
+                const mode = choice === "all" ? "merge" : choice;
                 if (mode) {
                     result = await runUploadWithProgress(
                       progress,
@@ -562,7 +587,10 @@ export async function processUploads(files, targetFolder = null) {
             );
 
             if (data && data.status === 409) {
-                const mode = await promptFolderConflict(data.folder_name || folderName);
+                const choice = await promptFolderConflict(data.folder_name || folderName, false, uploadController.signal);
+                if (uploadController.signal.aborted) break;
+                if (choice === "all") overwriteAll = true;
+                const mode = choice === "all" ? "merge" : choice;
                 if (mode) {
                     data = await runUploadWithProgress(
                       progress,
@@ -605,13 +633,7 @@ export async function processUploads(files, targetFolder = null) {
           );
 
           if (res && res.status === 409) {
-            const confirm = await showConfirmDialog({
-              title: t("modal.file_exists_title"),
-              message: t("modal.file_exists_message", { name: file.name }),
-              confirmText: t("modal.overwrite"),
-              cancelText: t("modal.cancel_button"),
-              isDanger: true
-            });
+            const confirm = await confirmFileConflict(file.name);
             if (confirm) {
               res = await runUploadWithProgress(
                 progress,
@@ -641,13 +663,7 @@ export async function processUploads(files, targetFolder = null) {
           );
 
           if (res && res.status === 409) {
-            const confirm = await showConfirmDialog({
-              title: t("modal.file_exists_title"),
-              message: t("modal.file_exists_message", { name: file.name }),
-              confirmText: t("modal.overwrite"),
-              cancelText: t("modal.cancel_button"),
-              isDanger: true
-            });
+            const confirm = await confirmFileConflict(file.name);
             if (confirm) {
               res = await runUploadWithProgress(
                 progress,
@@ -695,13 +711,7 @@ export async function processUploads(files, targetFolder = null) {
         
         // If file exists, prompt for overwrite
         if (res && res.status === 409) {
-            const confirm = await showConfirmDialog({
-                title: t("modal.file_exists_title"),
-                message: t("modal.file_exists_message", { name: file.name }),
-                confirmText: t("modal.overwrite"),
-                cancelText: t("modal.cancel_button"),
-                isDanger: true
-            });
+            const confirm = await confirmFileConflict(file.name);
             if (confirm) {
                 res = await uploadSftpFile(connId, remotePath, content, true, isBinaryFile, uploadController.signal);
             } else {
@@ -722,13 +732,7 @@ export async function processUploads(files, targetFolder = null) {
         
         // If file exists, prompt for overwrite
         if (res && res.status === 409) {
-            const confirm = await showConfirmDialog({
-                title: t("modal.file_exists_title"),
-                message: t("modal.file_exists_message", { name: file.name }),
-                confirmText: t("modal.overwrite"),
-                cancelText: t("modal.cancel_button"),
-                isDanger: true
-            });
+            const confirm = await confirmFileConflict(file.name);
             if (confirm) {
                 res = await uploadFile(filePath, content, true, isBinaryFile, uploadController.signal);
             } else {
@@ -847,7 +851,7 @@ export async function handleFolderUpload(event) {
       );
 
       if (result && result.status === 409) {
-        const mode = await promptFolderConflict(result.folder_name || folderName);
+        const mode = await promptFolderConflict(result.folder_name || folderName, false, uploadController.signal);
         if (mode) {
           result = await runUploadWithProgress(
             progress,
@@ -883,7 +887,7 @@ export async function handleFolderUpload(event) {
       );
 
       if (data && data.status === 409) {
-        const mode = await promptFolderConflict(data.folder_name || folderName);
+        const mode = await promptFolderConflict(data.folder_name || folderName, false, uploadController.signal);
         if (mode) {
           data = await runUploadWithProgress(
             progress,

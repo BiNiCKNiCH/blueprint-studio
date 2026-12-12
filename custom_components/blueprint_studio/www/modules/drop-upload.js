@@ -3,7 +3,8 @@ import { eventBus } from './event-bus.js';
 import { fetchWithAuth } from './api.js';
 import { API_BASE } from './constants.js';
 import { t } from './translations.js';
-import { showToast, showConfirmDialog } from './ui.js';
+import { showToast } from './ui.js';
+import { confirmUploadDialog } from './upload-dialog.js';
 import { startUploadProgress } from './zip-progress.js';
 import { isSftpPath, parseSftpPath, getSftpConnectionDetails, refreshSftp } from './sftp.js';
 import { uploadFileMultipart, uploadFileMultipartSftp } from './downloads-uploads.js';
@@ -40,6 +41,7 @@ export async function processFolderDrop(entries, targetFolder = null) {
   const connection = isSftp ? getSftpConnectionDetails(parsed.connId) : null;
   const join = relative => base === '/' ? `/${relative}` : base ? `${base.replace(/\/+$/, '')}/${relative}` : relative;
   const controller = new AbortController();
+  let overwriteAll = false;
   let completed = 0;
   let touched = false;
   let uncertain = false;
@@ -47,7 +49,7 @@ export async function processFolderDrop(entries, targetFolder = null) {
   let operationId;
   try {
     if (isSftp && !connection) throw new Error(t('transfer.sftp_connection_missing'));
-    const confirmed = await showConfirmDialog({
+    const confirmed = await confirmUploadDialog({
       title: t('transfer.upload_files_title'),
       message: t('transfer.upload_question', { item: escapeMarkup(`${entries.length} entries → ${isSftp ? targetFolder : '/config/' + base}`) }),
       confirmText: t('menu.upload'), cancelText: t('modal.cancel_button'), isDanger: false,
@@ -89,14 +91,16 @@ export async function processFolderDrop(entries, targetFolder = null) {
         const folder = listing.folders.find(item => item.name === name);
         const other = listing.files.find(item => item.name === name);
         if (other || folder?.isSymlink) throw new Error(`Destination is not a regular folder: ${path}`);
-        if (folder) {
-          const merge = await showConfirmDialog({
+        if (folder && !overwriteAll) {
+          const merge = await confirmUploadDialog({
             title: t('modal.folder_exists_title'),
-            message: t('modal.folder_exists_message', { name: escapeMarkup(path) }),
+            message: t('modal.folder_exists_message', { name: escapeMarkup(path) }) + `<p>${escapeMarkup(t('modal.overwrite_all_scope'))}</p>`,
             confirmText: t('modal.merge'), cancelText: t('modal.cancel_button'), isDanger: false,
-          });
+            extraText: t('modal.overwrite_all'),
+          }, controller.signal);
           if (!merge || controller.signal.aborted) cancelled();
-        } else {
+          if (merge === "all") overwriteAll = true;
+        } else if (!folder) {
           let result;
           try {
             result = isSftp ? await remoteAction('sftp_mkdir', path) : await fetchWithAuth(API_BASE, {
@@ -132,11 +136,13 @@ export async function processFolderDrop(entries, targetFolder = null) {
         };
         let result = await attempt(false);
         if (result?.status === 409) {
-          const overwrite = await showConfirmDialog({
-            title: t('modal.file_exists_title'), message: t('modal.file_exists_message', { name: escapeMarkup(path) }),
+          const overwrite = overwriteAll || await confirmUploadDialog({
+            title: t('modal.file_exists_title'), message: t('modal.file_exists_message', { name: escapeMarkup(path) }) + `<p>${escapeMarkup(t('modal.overwrite_all_scope'))}</p>`,
             confirmText: t('modal.overwrite'), cancelText: t('modal.cancel_button'), isDanger: true,
-          });
+            extraText: t('modal.overwrite_all'),
+          }, controller.signal);
           if (!overwrite || controller.signal.aborted) cancelled();
+          if (overwrite === "all") overwriteAll = true;
           result = await attempt(true);
         }
         if (!result?.success) throw new Error(result?.message || `Unable to upload ${path}`);
