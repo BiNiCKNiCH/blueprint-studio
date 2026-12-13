@@ -91,7 +91,8 @@ export async function processFolderDrop(entries, targetFolder = null) {
         const folder = listing.folders.find(item => item.name === name);
         const other = listing.files.find(item => item.name === name);
         if (other || folder?.isSymlink) throw new Error(`Destination is not a regular folder: ${path}`);
-        if (folder && !overwriteAll) {
+        const confirmMerge = async () => {
+          if (overwriteAll) return;
           const merge = await confirmUploadDialog({
             title: t('modal.folder_exists_title'),
             message: t('modal.folder_exists_message', { name: escapeMarkup(path) }) + `<p>${escapeMarkup(t('modal.overwrite_all_scope'))}</p>`,
@@ -100,7 +101,10 @@ export async function processFolderDrop(entries, targetFolder = null) {
           }, controller.signal);
           if (!merge || controller.signal.aborted) cancelled();
           if (merge === "all") overwriteAll = true;
-        } else if (!folder) {
+        };
+        if (folder) {
+          await confirmMerge();
+        } else {
           let result;
           try {
             result = isSftp ? await remoteAction('sftp_mkdir', path) : await fetchWithAuth(API_BASE, {
@@ -113,8 +117,12 @@ export async function processFolderDrop(entries, targetFolder = null) {
             uncertain = true;
             throw error;
           }
-          if (!result?.success) throw new Error(result?.message || `Unable to create ${path}`);
-          touched = true;
+          if (!isSftp && result?.status === 409 && result?.conflict_kind === 'directory') {
+            await confirmMerge();
+          } else {
+            if (!result?.success) throw new Error(result?.message || `Unable to create ${path}`);
+            touched = true;
+          }
         }
         completed++;
         progress.update({ fileName: relative, fileIndex: completed, message: relative });

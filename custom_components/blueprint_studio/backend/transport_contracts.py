@@ -365,7 +365,7 @@ def validate_action(
     if not isinstance(action, str) or action not in allowed:
         raise ValidationError("Unknown action")
     data = dict(values)
-    if action == "create_folder":
+    if action in {"create_folder", "upload_file"}:
         validate_operation_id(data.get("operation_id"))
     schema = ACTION_SCHEMAS[action]
     for field in schema.required:

@@ -168,9 +168,10 @@ async def upload_file(file_manager, data):
     if path is None or content is None:
         _LOGGER.error("Blueprint Studio: upload_file missing path or content")
         return json_message("Missing path or content", status_code=400)
-    return await file_manager.upload_file(
-        path, content, data.get("overwrite", False), data.get("is_base64", False)
-    )
+    args = (path, content, data.get("overwrite", False), data.get("is_base64", False))
+    if data.get("operation_id") is None:
+        return await file_manager.upload_file(*args)
+    return await file_manager.upload_file(*args, operation_id=data["operation_id"])
 
 
 async def upload_folder(file_manager, data):

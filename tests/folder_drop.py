@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
     "folder_drop_behavior.mjs",
     "folder_drop_controller.mjs",
     "folder_drop_event_path.mjs",
+    "file_upload_event_path.mjs",
     "upload_operation.mjs",
     "upload_dialog.mjs",
     "process_uploads.mjs",
@@ -195,3 +196,35 @@ async def test_filesystem_events_reach_folder_upload_event_path(tmp_path):
         assert result.returncode == 0, result.stdout + result.stderr
     finally:
         os.close(fd)
+
+@pytest.mark.asyncio
+async def test_drop_mkdir_distinguishes_filtered_directory_and_denial(tmp_path):
+    """The real list API hides deps, while mkdir must return a typed conflict."""
+    hass = LocalHass(tmp_path)
+    manager = FileManager(hass, tmp_path)
+    op = '9f1fb049-7697-4f4d-ab42-b57e124154ee'
+    (tmp_path / 'deps').mkdir()
+    listing = await api_files.list_directory(manager, {'path': '', 'show_hidden': 'true'}, hass)
+    assert 'deps' not in [f['name'] for f in json.loads(listing.body)['folders']]
+    result = await api_files.create_folder(manager, {'path': 'deps', 'operation_id': op})
+    assert result.status == 409 and json.loads(result.body)['conflict_kind'] == 'directory'
+    result = await api_files.create_folder(manager, {'path': '../outside', 'operation_id': op})
+    assert result.status == 403
+    (tmp_path / 'link').symlink_to(tmp_path / 'deps', target_is_directory=True)
+    result = await api_files.create_folder(manager, {'path': 'link', 'operation_id': op})
+    assert result.status == 403
+    result = await api_files.create_folder(manager, {'path': 'link/child', 'operation_id': op})
+    assert result.status == 403
+
+@pytest.mark.asyncio
+async def test_json_upload_emits_validated_operation_id(tmp_path):
+    hass = LocalHass(tmp_path)
+    manager = FileManager(hass, tmp_path)
+    op = '9f1fb049-7697-4f4d-ab42-b57e124154ee'
+    data = {'action': 'upload_file', 'path': 'example.yaml', 'content': 'hello', 'operation_id': op}
+    with pytest.raises(ValidationError):
+        validate_action('upload_file', {**data, 'operation_id': 'invalid'}, transport='post')
+    response = await api_files.upload_file(manager, validate_action('upload_file', data, transport='post'))
+    assert response.status == 200
+    assert (tmp_path / 'example.yaml').read_text() == 'hello'
+    assert hass.events[-1][1]['operation_id'] == op

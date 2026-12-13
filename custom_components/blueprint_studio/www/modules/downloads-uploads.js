@@ -10,6 +10,8 @@ import {
   showModal
 } from './ui.js';
 import { confirmUploadDialog, queueUploadDialog } from './upload-dialog.js';
+import { beginUploadOperation, finishUploadOperation, beginTreeUpload, finishTreeUpload } from './upload-operation.js';
+import { baselineTreeSnapshotAfterUpload } from './polling.js';
 import { isTextFile } from './utils.js';
 import { createZipProgressId, startUploadProgress, startZipProgress } from './zip-progress.js';
 import { startOperationFeedback } from './feedback-service.js';
@@ -498,6 +500,9 @@ export async function processUploads(files, targetFolder = null) {
   if (!confirmed) return;
 
   const uploadController = new AbortController();
+  const operationId = isSftp ? null : beginUploadOperation();
+  if (operationId) beginTreeUpload();
+  let uncertain = false;
   const progress = startUploadProgress({
     label: formatUploadLabel(totalFiles),
     totalFiles,
@@ -512,6 +517,7 @@ export async function processUploads(files, targetFolder = null) {
     }),
   });
 
+  try {
   for (const file of uploadFiles) {
     if (uploadController.signal.aborted) break;
     processedCount++;
@@ -659,7 +665,7 @@ export async function processUploads(files, targetFolder = null) {
             file,
             processedCount,
             "Uploading",
-            (onProgress) => uploadFileMultipart(filePath, file, false, onProgress, uploadController.signal)
+            (onProgress) => uploadFileMultipart(filePath, file, false, onProgress, uploadController.signal, operationId)
           );
 
           if (res && res.status === 409) {
@@ -670,7 +676,7 @@ export async function processUploads(files, targetFolder = null) {
                 file,
                 processedCount,
                 "Uploading",
-                (onProgress) => uploadFileMultipart(filePath, file, true, onProgress, uploadController.signal)
+                (onProgress) => uploadFileMultipart(filePath, file, true, onProgress, uploadController.signal, operationId)
               );
             } else {
               continue;
@@ -728,13 +734,13 @@ export async function processUploads(files, targetFolder = null) {
         const filePath = basePath ? `${basePath}/${file.name}` : file.name;
         
         // Try without overwrite first
-        let res = await uploadFile(filePath, content, false, isBinaryFile, uploadController.signal);
+        let res = await uploadFile(filePath, content, false, isBinaryFile, uploadController.signal, operationId);
         
         // If file exists, prompt for overwrite
         if (res && res.status === 409) {
             const confirm = await confirmFileConflict(file.name);
             if (confirm) {
-                res = await uploadFile(filePath, content, true, isBinaryFile, uploadController.signal);
+                res = await uploadFile(filePath, content, true, isBinaryFile, uploadController.signal, operationId);
             } else {
                 continue; // Skip this file
             }
@@ -747,6 +753,7 @@ export async function processUploads(files, targetFolder = null) {
         }
       }
     } catch (error) {
+      uncertain = true;
       if (error?.name === "AbortError" || uploadController.signal.aborted) break;
       showToast(t('toast.upload_file_failed', { file: file.name, error: error.message }), "error");
     }
@@ -762,9 +769,15 @@ export async function processUploads(files, targetFolder = null) {
       : t('transfer.uploaded_count', { count: successCount, total: totalFiles }));
     showToast(t("toast.upload_success"), "success");
     if (isSftp) await refreshSftp();
-    else eventBus.emit("ui:reload-files", { force: true });
   } else {
     progress.fail(t('transfer.no_files_uploaded'));
+  }
+  } finally {
+    if (operationId) {
+      finishUploadOperation(operationId, uncertain);
+      if (successCount || uncertain) await baselineTreeSnapshotAfterUpload();
+      if (await finishTreeUpload(Boolean(successCount || uncertain))) eventBus.emit("ui:reload-files", { force: true });
+    }
   }
 }
 
@@ -946,11 +959,11 @@ export function readFileAsBase64(file) {
 }
 
 /** Basic single file upload (JSON body — for text files) */
-export async function uploadFile(path, content, overwrite = false, is_base64 = false, signal = null) {
+export async function uploadFile(path, content, overwrite = false, is_base64 = false, signal = null, operationId = null) {
   return fetchWithAuth(API_BASE, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "upload_file", path, content, overwrite, is_base64 }),
+    body: JSON.stringify({ action: "upload_file", path, content, overwrite, is_base64, ...(operationId ? { operation_id: operationId } : {}) }),
     signal,
   });
 }

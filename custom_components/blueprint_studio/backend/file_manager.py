@@ -1133,12 +1133,40 @@ class FileManager:
 
     async def create_folder(self, path: str, operation_id: str | None = None) -> web.Response:
         """Create a new folder."""
-        safe_path = get_safe_path(self._get_root_dir(), path)
-        if not safe_path or safe_path.exists(): return json_message("Not allowed or exists", status_code=403)
+        root = self._get_root_dir()
+        safe_path = get_safe_path(root, path)
+        if not safe_path:
+            return json_message("Not allowed or exists", status_code=403)
+
+        # Upload conflict detection must not follow symlinks, including ancestors.
+        # Other callers retain the historical create-folder contract.
+        if operation_id:
+            candidate = root
+            for part in Path(path.lstrip("/")).parts:
+                candidate = candidate / part
+                if candidate.is_symlink():
+                    return json_message("Not allowed or exists", status_code=403)
+
+        def conflict():
+            if operation_id and safe_path.is_dir():
+                return json_response({"success": False, "message": "Folder already exists", "conflict_kind": "directory"}, status_code=409)
+            return json_message("Not allowed or exists", status_code=403)
+
+        if safe_path.exists():
+            return conflict()
         try:
-            await self.hass.async_add_executor_job(safe_path.mkdir, 0o755, True, True)
+            await self.hass.async_add_executor_job(safe_path.mkdir, 0o755, True, not bool(operation_id))
             self._fire_update("create_folder", path, operation_id)
             return json_response({"success": True, "path": path})
+        except FileExistsError:
+            # Recheck the lexical path: it may have become a symlink after listing.
+            if operation_id:
+                candidate = root
+                for part in Path(path.lstrip("/")).parts:
+                    candidate = candidate / part
+                    if candidate.is_symlink():
+                        return json_message("Not allowed or exists", status_code=403)
+            return conflict()
         except Exception as e: return json_message(str(e), status_code=500)
 
     async def delete(self, path: str) -> web.Response:
@@ -1598,7 +1626,7 @@ class FileManager:
         buf.seek(0)
         return buf
 
-    async def upload_file(self, path: str, content: str, overwrite: bool, is_base64: bool = False) -> web.Response:
+    async def upload_file(self, path: str, content: str, overwrite: bool, is_base64: bool = False, operation_id: str | None = None) -> web.Response:
         """Upload/create a file with content."""
         safe_path = get_safe_path(self._get_root_dir(), path)
         if not safe_path: return json_message("Not allowed", status_code=403)
@@ -1606,7 +1634,7 @@ class FileManager:
         try:
             if is_base64: await self.hass.async_add_executor_job(safe_path.write_bytes, base64.b64decode(content))
             else: await self.hass.async_add_executor_job(safe_path.write_text, content, "utf-8")
-            self._fire_update("upload", path)
+            self._fire_update("upload", path, operation_id)
             return json_response({"success": True, "path": path})
         except Exception as e: return json_message(str(e), status_code=500)
 

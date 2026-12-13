@@ -25,7 +25,7 @@ const result = await esbuild.build({
 const mod = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 const makeDir = (name, children = []) => ({name,isDirectory:true,createReader(){let done=false; return {readEntries(ok){ok(done ? [] : (done=true, children));}}}});
 const makeFile = name => ({name,isFile:true,file(ok){ok({name,size:3})}});
-function setup({ remote=false, conflict=false, deny=false, fail=false, symlink=false, cancel=false, remoteListing=null, chooseAll=false, existingDirs=[] } = {}) {
+function setup({ remote=false, conflict=false, deny=false, fail=false, symlink=false, cancel=false, remoteListing=null, chooseAll=false, existingDirs=[], mkdirResult=null } = {}) {
   const dirs = new Set([remote ? '/dest' : 'dest']);
   for (const dir of existingDirs) dirs.add(dir);
   const written = [];
@@ -37,7 +37,7 @@ function setup({ remote=false, conflict=false, deny=false, fail=false, symlink=f
     async confirm(options) { prompts.push(options); return chooseAll && prompts.length === 2 ? "all" : !(deny && prompts.length > 1); },
     async fetch(url, options={}) {
       let body = options.body ? JSON.parse(options.body) : null;
-      if (body && (body.action === 'sftp_mkdir' || body.action === 'create_folder')) { dirs.add(body.path); return {success:true}; }
+      if (body && (body.action === 'sftp_mkdir' || body.action === 'create_folder')) { if (mkdirResult) return mkdirResult; dirs.add(body.path); return {success:true}; }
       if (body?.action === 'sftp_list' && remoteListing) return remoteListing;
       const path = body?.path ?? new URL(url, 'http://example').searchParams.get('path');
       const prefix = path === '/' ? '/' : path ? path + '/' : '';
@@ -130,6 +130,27 @@ for (const remote of [false, true]) {
   const next = setup({remote, conflict:true});
   await mod.processFolderDrop([makeFile('a.txt')], remote ? 'sftp://conn/dest' : 'dest');
   assert.equal(next.prompts.length, 2, 'a separate upload asks again');
+}
+{
+  const {prompts,progress} = setup({mkdirResult:{status:409,success:false,conflict_kind:'directory'}});
+  await mod.processFolderDrop([makeDir('deps')], 'dest');
+  assert.equal(prompts.length,2,'typed existing directory must ask before merge');
+  assert.equal(progress.at(-1)[0],'finish');
+}
+{
+  const {prompts,progress} = setup({mkdirResult:{status:403,success:false,message:'Not allowed or exists'}});
+  await mod.processFolderDrop([makeDir('blocked')], 'dest');
+  assert.equal(prompts.length,1,'403 must never become merge consent');
+  assert.equal(progress.at(-1)[0],'fail');
+}
+if (process.env.LOCAL_DROP_ACTUAL) {
+  const actual = JSON.parse(process.env.LOCAL_DROP_ACTUAL);
+  assert.ok(!actual.listing.folders.some(folder => folder.name === 'deps'));
+  const {prompts,progress} = setup({mkdirResult:actual.conflict});
+  await mod.processFolderDrop([makeDir('deps')], 'dest');
+  assert.equal(prompts.length, 2, 'backend conflict triggers merge confirmation');
+  assert.equal(progress.at(-1)[0], 'finish');
+  console.log('Actual FileManager conflict reaches drop controller');
 }
 if (process.env.SFTP_ACTUAL_LISTING) {
   const actual = JSON.parse(process.env.SFTP_ACTUAL_LISTING);

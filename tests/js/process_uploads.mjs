@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import * as esbuild from 'esbuild';
 const fake = {
+ './polling.js': `export const baselineTreeSnapshotAfterUpload=async()=>{};`,
  './file-tree.js': `export const loadDirectory=async()=>{};`,
  './file-nav-helper.js': `export const revealAndOpenFile=async()=>{};`,
  './translations.js': `export const t=(k,v={})=>k+JSON.stringify(v);`,
@@ -18,11 +19,11 @@ const fake = {
 const built = await esbuild.build({entryPoints:['custom_components/blueprint_studio/www/modules/downloads-uploads.js'],bundle:true,write:false,format:'esm',platform:'node',plugins:[{name:'fake',setup(b){b.onResolve({filter:/^\.\//},a=>fake[a.path]?{path:a.path,namespace:'fake'}:undefined);b.onLoad({filter:/.*/,namespace:'fake'},a=>({contents:fake[a.path],loader:'js'}));}}]});
 const {processUploads}=await import(`data:text/javascript;base64,${Buffer.from(built.outputFiles[0].text).toString('base64')}`);
 globalThis.FileReader=class {readAsText(file){this.result=file.name;queueMicrotask(()=>this.onload());}};
-globalThis.XMLHttpRequest=class {constructor(){this.upload={};} open(){} setRequestHeader(){} abort(){this.onabort();} send(fd){const request={path:fd.get('path'),overwrite:fd.get('overwrite')==='true'}; h.send(request).then(result=>{this.status=result.status||200;this.responseText=JSON.stringify(result);this.onload();});}};
+globalThis.XMLHttpRequest=class {constructor(){this.upload={};} open(){} setRequestHeader(){} abort(){this.onabort();} send(fd){const request={path:fd.get('path'),overwrite:fd.get('overwrite')==='true',operation_id:fd.get('operation_id')}; h.send(request).then(result=>{this.status=result.status||200;this.responseText=JSON.stringify(result);this.onload();});}};
 const files=()=>[new File(['a'],'a.txt'),new File(['b'],'b.bin'),new File(['c'],'c.txt')];
 function setup(choices=[]){
  const h=globalThis.h={calls:[],prompts:[],progresses:[], choices:[...choices], pending:[],
- async send(req,signal){if(signal?.aborted) throw new DOMException('cancel','AbortError'); this.calls.push(req);return req.overwrite?{success:true}:{status:409};},
+ async send(req,signal){if(signal?.aborted) throw new DOMException('cancel','AbortError'); this.calls.push(req); if (!req.path.startsWith('/')) assert.ok(req.operation_id, 'local upload requests carry operation ID'); return req.overwrite?{success:true}:{status:409};},
  dialog(o){this.prompts.push(o); if(!o.extraText)return Promise.resolve(true); const choice=this.choices.shift(); if(choice!=='wait') return Promise.resolve(choice); return new Promise(resolve=>{const done=v=>resolve(v);this.pending.push(done);o.signal?.addEventListener('abort',()=>done(null),{once:true});});},
  progress(o){this.progresses.push(o);return {update(){},finish(){},fail(){},cancel(){}};}}; return h;
 }

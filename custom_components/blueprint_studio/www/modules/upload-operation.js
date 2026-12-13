@@ -92,6 +92,7 @@ export function deferUnattributedTreeUpdate() {
 export function finishTreeUpload(touched) {
   needsRefresh ||= touched;
   activeTransfers--;
+  if (activeTransfers > 0) return Promise.resolve(false);
   return new Promise(resolve => {
     settleWaiters.push(resolve);
     if (activeTransfers === 0) settleDeadline = Date.now() + MAX_SETTLE_MS;

@@ -58,6 +58,7 @@ dmypy.json
 !/tests/
 /tests/*
 !/tests/folder_drop.py
+!/tests/local_drop_contract.py
 !/tests/js/
 !/tests/js/ai_modes.mjs
 /scripts/*
