@@ -39,6 +39,7 @@ from .transport_contracts import (
     validate_stream,
     validate_upload_metadata,
     validate_operation_id,
+    validate_last_modified,
 )
 
 from . import api_files
@@ -837,6 +838,7 @@ class BlueprintStudioUploadView(HomeAssistantView):
         extract_zip = False
         mode = "merge"
         operation_id = None
+        last_modified_raw = None
 
         while True:
             try:
@@ -858,6 +860,8 @@ class BlueprintStudioUploadView(HomeAssistantView):
                 mode = (await part.text()).strip() or "merge"
             elif part.name == "operation_id":
                 operation_id = await part.text()
+            elif part.name == "last_modified":
+                last_modified_raw = await part.text()
             elif part.name == "connection":
                 try:
                     connection = json.loads(await part.text())
@@ -892,9 +896,16 @@ class BlueprintStudioUploadView(HomeAssistantView):
                 file_path, overwrite, extract_zip, mode, connection
             )
             validate_operation_id(operation_id)
-        except ValidationError as err:
+            if last_modified_raw is not None:
+                import re
+                if not re.fullmatch(r"-?(0|[1-9][0-9]*)", last_modified_raw):
+                    raise ValidationError("Invalid last_modified")
+                last_modified = validate_last_modified(int(last_modified_raw))
+            else:
+                last_modified = None
+        except (ValidationError, ValueError) as err:
             upload_path.unlink(missing_ok=True)
-            return json_message(str(err), status_code=err.status)
+            return json_message(str(err), status_code=getattr(err, "status", 400))
 
         try:
             if connection:
@@ -903,26 +914,27 @@ class BlueprintStudioUploadView(HomeAssistantView):
                         hass, connection, file_path, upload_path, mode, overwrite
                     )
                 return await self._upload_sftp(
-                    hass, connection, file_path, upload_path, overwrite
+                    hass, connection, file_path, upload_path, overwrite, last_modified
                 )
             if extract_zip:
                 return await self._upload_local_folder(
                     file_path, upload_path, mode, overwrite
                 )
-            return await self._upload_local(hass, file_path, upload_path, overwrite, operation_id)
+            return await self._upload_local(hass, file_path, upload_path, overwrite, operation_id, last_modified)
         except (asyncio.CancelledError, ConnectionResetError):
             _LOGGER.info("Upload cancelled or client disconnected")
             raise
         finally:
             await hass.async_add_executor_job(upload_path.unlink, True)
 
-    async def _upload_local(self, hass, file_path, upload_path, overwrite, operation_id=None):
+    async def _upload_local(self, hass, file_path, upload_path, overwrite, operation_id=None, last_modified=None):
         """Atomically finalize a disk-backed local upload."""
-        if operation_id is None:
-            return await self.file.upload_file_path(file_path, upload_path, overwrite)
-        return await self.file.upload_file_path(file_path, upload_path, overwrite, operation_id)
+        kwargs = {}
+        if operation_id is not None: kwargs["operation_id"] = operation_id
+        if last_modified is not None: kwargs["last_modified"] = last_modified
+        return await self.file.upload_file_path(file_path, upload_path, overwrite, **kwargs)
 
-    async def _upload_sftp(self, hass, connection, file_path, upload_path, overwrite):
+    async def _upload_sftp(self, hass, connection, file_path, upload_path, overwrite, last_modified=None):
         """Write uploaded bytes to remote SFTP server."""
         host = connection.get("host", "")
         port = int(connection.get("port", 22))
@@ -934,7 +946,7 @@ class BlueprintStudioUploadView(HomeAssistantView):
 
         def _write():
             return self.sftp.create_file_from_path(
-                host, port, username, auth, file_path, upload_path, overwrite
+                host, port, username, auth, file_path, upload_path, overwrite, **({"last_modified": last_modified} if last_modified is not None else {})
             )
 
         try:

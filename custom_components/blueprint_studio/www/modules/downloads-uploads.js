@@ -490,6 +490,7 @@ export async function processUploads(files, targetFolder = null) {
   };
   let processedCount = 0;
   let successCount = 0;
+  let metadataWarnings = 0;
   const totalFiles = uploadFiles.length;
   const confirmed = await confirmUploadDestination({
     count: totalFiles,
@@ -655,6 +656,7 @@ export async function processUploads(files, targetFolder = null) {
 
           if (res && res.success) {
             successCount++;
+            if (res.metadata_warning) { metadataWarnings++; showToast(t("toast.upload_mtime_warning", { file: file.name, error: res.metadata_warning }), "warning", 10000); }
           } else {
             showToast(t('toast.upload_file_failed', { file: file.name, error: res?.message || t('common.unknown') }), "error");
           }
@@ -685,6 +687,7 @@ export async function processUploads(files, targetFolder = null) {
 
           if (res && res.success) {
             successCount++;
+            if (res.metadata_warning) { metadataWarnings++; showToast(t("toast.upload_mtime_warning", { file: file.name, error: res.metadata_warning }), "warning", 10000); }
           } else {
             showToast(t('toast.upload_file_failed', { file: file.name, error: res?.message || t('common.unknown') }), "error");
           }
@@ -713,13 +716,13 @@ export async function processUploads(files, targetFolder = null) {
         const remotePath = remoteBaseDir === '/' ? `/${file.name}` : `${remoteBaseDir}/${file.name}`;
         
         // Try without overwrite first
-        let res = await uploadSftpFile(connId, remotePath, content, false, isBinaryFile, uploadController.signal);
+        let res = await uploadSftpFile(connId, remotePath, content, false, isBinaryFile, uploadController.signal, file.lastModified);
         
         // If file exists, prompt for overwrite
         if (res && res.status === 409) {
             const confirm = await confirmFileConflict(file.name);
             if (confirm) {
-                res = await uploadSftpFile(connId, remotePath, content, true, isBinaryFile, uploadController.signal);
+                res = await uploadSftpFile(connId, remotePath, content, true, isBinaryFile, uploadController.signal, file.lastModified);
             } else {
                 continue; // Skip this file
             }
@@ -727,6 +730,7 @@ export async function processUploads(files, targetFolder = null) {
         
         if (res && res.success) {
             successCount++;
+            if (res.metadata_warning) { metadataWarnings++; showToast(t("toast.upload_mtime_warning", { file: file.name, error: res.metadata_warning }), "warning", 10000); }
         } else {
             showToast(t('toast.upload_file_failed', { file: file.name, error: res?.message || t('common.unknown') }), "error");
         }
@@ -734,13 +738,13 @@ export async function processUploads(files, targetFolder = null) {
         const filePath = basePath ? `${basePath}/${file.name}` : file.name;
         
         // Try without overwrite first
-        let res = await uploadFile(filePath, content, false, isBinaryFile, uploadController.signal, operationId);
+        let res = await uploadFile(filePath, content, false, isBinaryFile, uploadController.signal, operationId, file.lastModified);
         
         // If file exists, prompt for overwrite
         if (res && res.status === 409) {
             const confirm = await confirmFileConflict(file.name);
             if (confirm) {
-                res = await uploadFile(filePath, content, true, isBinaryFile, uploadController.signal, operationId);
+                res = await uploadFile(filePath, content, true, isBinaryFile, uploadController.signal, operationId, file.lastModified);
             } else {
                 continue; // Skip this file
             }
@@ -748,6 +752,7 @@ export async function processUploads(files, targetFolder = null) {
         
         if (res && res.success) {
             successCount++;
+            if (res.metadata_warning) { metadataWarnings++; showToast(t("toast.upload_mtime_warning", { file: file.name, error: res.metadata_warning }), "warning", 10000); }
         } else {
             showToast(t('toast.upload_file_failed', { file: file.name, error: res?.message || t('common.unknown') }), "error");
         }
@@ -764,10 +769,10 @@ export async function processUploads(files, targetFolder = null) {
       ? `Cancelled after uploading ${successCount} of ${totalFiles} files`
       : t('transfer.upload_cancelled'));
   } else if (successCount > 0) {
-    progress.finish(successCount === totalFiles
+    progress.finish(metadataWarnings ? t("transfer.upload_mtime_warning") : successCount === totalFiles
       ? t('transfer.upload_complete')
       : t('transfer.uploaded_count', { count: successCount, total: totalFiles }));
-    showToast(t("toast.upload_success"), "success");
+    if (!metadataWarnings) showToast(t("toast.upload_success"), "success");
     if (isSftp) await refreshSftp();
   } else {
     progress.fail(t('transfer.no_files_uploaded'));
@@ -959,11 +964,11 @@ export function readFileAsBase64(file) {
 }
 
 /** Basic single file upload (JSON body — for text files) */
-export async function uploadFile(path, content, overwrite = false, is_base64 = false, signal = null, operationId = null) {
+export async function uploadFile(path, content, overwrite = false, is_base64 = false, signal = null, operationId = null, lastModified = null) {
   return fetchWithAuth(API_BASE, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "upload_file", path, content, overwrite, is_base64, ...(operationId ? { operation_id: operationId } : {}) }),
+    body: JSON.stringify({ action: "upload_file", path, content, overwrite, is_base64, ...(Number.isSafeInteger(lastModified) ? { last_modified: lastModified } : {}), ...(operationId ? { operation_id: operationId } : {}) }),
     signal,
   });
 }
@@ -1032,6 +1037,7 @@ export async function uploadFileMultipart(path, file, overwrite = false, onProgr
   formData.append("path", path);
   formData.append("overwrite", overwrite ? "true" : "false");
   if (operationId) formData.append("operation_id", operationId);
+  if (Number.isSafeInteger(file.lastModified)) formData.append("last_modified", String(file.lastModified));
   formData.append("file", file);
 
   return await sendMultipartUpload(formData, onProgress, signal);
@@ -1065,6 +1071,7 @@ export async function uploadFileMultipartSftp(conn, remotePath, file, overwrite 
     username: conn.username,
     auth: conn.auth,
   }));
+  if (Number.isSafeInteger(file.lastModified)) formData.append("last_modified", String(file.lastModified));
   formData.append("file", file);
 
   return await sendMultipartUpload(formData, onProgress, signal);

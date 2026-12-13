@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
     "upload_operation.mjs",
     "upload_dialog.mjs",
     "process_uploads.mjs",
+    "upload_mtime_polling.mjs",
 ])
 def test_folder_drop_js(script):
     node = shutil.which("node")

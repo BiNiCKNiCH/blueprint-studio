@@ -2004,5 +2004,7 @@
   ,"sftp_ops.test_failed": "SFTP connection test failed"
   ,"sftp_ops.test_verified": "SFTP connection verified"
   ,"sftp_ops.test_credentials_detail": "Credentials are stored only after this successful test."
-  ,"sftp_ops.test_retry_detail": "Credentials are not stored in operation history. Correct them in Connection settings."
+  ,"sftp_ops.test_retry_detail": "Credentials are not stored in operation history. Correct them in Connection settings.",
+  "toast.upload_mtime_warning": "Content uploaded for {file}, but the modification time was not preserved: {error}",
+  "transfer.upload_mtime_warning": "Upload completed with modification-time warnings"
 }

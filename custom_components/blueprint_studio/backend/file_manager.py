@@ -939,7 +939,7 @@ class FileManager:
         try:
             if safe_path.suffix.lower() in BINARY_EXTENSIONS:
                 content = await self.hass.async_add_executor_job(safe_path.read_bytes)
-                return json_response({"content": base64.b64encode(content).decode(), "is_base64": True, "mime_type": mimetypes.guess_type(safe_path.name)[0] or "application/octet-stream", "mtime": safe_path.stat().st_mtime})
+                return json_response({"content": base64.b64encode(content).decode(), "is_base64": True, "mime_type": mimetypes.guess_type(safe_path.name)[0] or "application/octet-stream", "mtime": safe_path.stat().st_mtime, "revision": hashlib.sha256(content).hexdigest()})
             # Hard backend limit for text files — only blocks truly extreme sizes.
             # The frontend handles the 2–10 MB range with its own warning dialog
             # that lets the user choose to open anyway. This guard is a safety net
@@ -953,8 +953,9 @@ class FileManager:
                     f"Maximum supported size for text files is {max_text_size // 1024} KB.",
                     status_code=413,
                 )
-            content = await self.hass.async_add_executor_job(safe_path.read_text, "utf-8")
-            return json_response({"content": content, "is_base64": False, "mime_type": mimetypes.guess_type(safe_path.name)[0] or "text/plain;charset=utf-8", "mtime": safe_path.stat().st_mtime})
+            raw = await self.hass.async_add_executor_job(safe_path.read_bytes)
+            content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            return json_response({"content": content, "is_base64": False, "mime_type": mimetypes.guess_type(safe_path.name)[0] or "text/plain;charset=utf-8", "mtime": safe_path.stat().st_mtime, "revision": hashlib.sha256(raw).hexdigest()})
         except Exception as e: return json_message(str(e), status_code=500)
 
     async def serve_file(self, path: str) -> web.StreamResponse:
@@ -965,23 +966,39 @@ class FileManager:
         headers = {"Content-Disposition": f'inline; filename="{safe_path.name}"'}
         return web.FileResponse(safe_path, headers=headers)
 
-    async def get_file_stat(self, path: str) -> web.Response:
+    async def get_file_stat(self, path: str, include_revision: bool = False) -> web.Response:
         """Get file statistics."""
         safe_path = get_safe_path(self._get_root_dir(), path)
         if not safe_path or not safe_path.is_file(): return json_message("File not found", status_code=404)
         try:
             stat = safe_path.stat()
-            return json_response({"success": True, "mtime": stat.st_mtime, "size": stat.st_size})
+            def digest():
+                with safe_path.open("rb") as handle:
+                    return hashlib.file_digest(handle, "sha256").hexdigest()
+            result = {"success": True, "mtime": stat.st_mtime, "size": stat.st_size}
+            if include_revision:
+                result["revision"] = await self.hass.async_add_executor_job(digest)
+            return json_response(result)
         except Exception as e: return json_message(str(e), status_code=500)
 
-    async def write_file(self, path: str, content: str) -> web.Response:
+    async def write_file(self, path: str, content: str, expected_revision: str | None = None) -> web.Response:
         """Write file content."""
         safe_path = get_safe_path(self._get_root_dir(), path)
         if not safe_path: return json_message("Not allowed", status_code=403)
         try:
-            await self.hass.async_add_executor_job(self._atomic_write_text_locked, safe_path, content)
+            def checked_write():
+                with self._write_lock:
+                    if expected_revision is not None:
+                        with safe_path.open("rb") as handle:
+                            current = hashlib.file_digest(handle, "sha256").hexdigest()
+                        if current != expected_revision:
+                            return False
+                    self._atomic_write_text(safe_path, content)
+                    return True
+            if not await self.hass.async_add_executor_job(checked_write):
+                return json_message("File changed externally; reload before saving", status_code=409)
             self._fire_update("write", path)
-            return json_response({"success": True, "mtime": safe_path.stat().st_mtime})
+            return json_response({"success": True, "mtime": safe_path.stat().st_mtime, "revision": hashlib.sha256(content.encode("utf-8")).hexdigest()})
         except Exception as e: return json_message(str(e), status_code=500)
 
     @staticmethod
@@ -1626,19 +1643,37 @@ class FileManager:
         buf.seek(0)
         return buf
 
-    async def upload_file(self, path: str, content: str, overwrite: bool, is_base64: bool = False, operation_id: str | None = None) -> web.Response:
+    @staticmethod
+    def _set_upload_mtime(fd, milliseconds):
+        if milliseconds is None:
+            return None
+        try:
+            old = os.fstat(fd)
+            os.utime(fd, ns=(old.st_atime_ns, milliseconds * 1_000_000))
+            if os.fstat(fd).st_mtime_ns != milliseconds * 1_000_000:
+                return "Modification time was rounded by the filesystem"
+        except (OSError, OverflowError, ValueError) as err:
+            return f"Modification time could not be set: {err}"
+        return None
+
+    async def upload_file(self, path: str, content: str, overwrite: bool, is_base64: bool = False, operation_id: str | None = None, last_modified: int | None = None) -> web.Response:
         """Upload/create a file with content."""
         safe_path = get_safe_path(self._get_root_dir(), path)
         if not safe_path: return json_message("Not allowed", status_code=403)
         if safe_path.exists() and not overwrite: return json_message("File already exists", status_code=409)
         try:
-            if is_base64: await self.hass.async_add_executor_job(safe_path.write_bytes, base64.b64decode(content))
-            else: await self.hass.async_add_executor_job(safe_path.write_text, content, "utf-8")
+            def write():
+                with self._write_lock:
+                    with safe_path.open("wb") as handle:
+                        handle.write(base64.b64decode(content) if is_base64 else content.encode("utf-8"))
+                        handle.flush()
+                        return self._set_upload_mtime(handle.fileno(), last_modified)
+            warning = await self.hass.async_add_executor_job(write)
             self._fire_update("upload", path, operation_id)
-            return json_response({"success": True, "path": path})
+            return json_response({"success": True, "path": path, **({"metadata_warning": warning} if warning else {})})
         except Exception as e: return json_message(str(e), status_code=500)
 
-    async def upload_file_path(self, path: str, source_path: Path, overwrite: bool, operation_id: str | None = None) -> web.Response:
+    async def upload_file_path(self, path: str, source_path: Path, overwrite: bool, operation_id: str | None = None, last_modified: int | None = None) -> web.Response:
         """Copy a disk-backed upload beside its destination and atomically commit it."""
         safe_path = get_safe_path(self._get_root_dir(), path)
         if not safe_path:
@@ -1646,7 +1681,7 @@ class FileManager:
         if safe_path.exists() and not overwrite:
             return json_message("File already exists", status_code=409)
 
-        def _commit() -> None:
+        def _commit():
             safe_path.parent.mkdir(parents=True, exist_ok=True)
             fd, temp_name = tempfile.mkstemp(prefix=f".{safe_path.name}.", dir=safe_path.parent)
             temp_path = Path(temp_name)
@@ -1655,15 +1690,20 @@ class FileManager:
                     shutil.copyfileobj(source, destination, length=1024 * 1024)
                     destination.flush()
                     os.fsync(destination.fileno())
+                    warning = self._set_upload_mtime(destination.fileno(), last_modified)
                 os.replace(temp_path, safe_path)
+                return warning
             except BaseException:
                 temp_path.unlink(missing_ok=True)
                 raise
 
         try:
-            await self.hass.async_add_executor_job(_commit)
+            def commit_locked():
+                with self._write_lock:
+                    return _commit()
+            warning = await self.hass.async_add_executor_job(commit_locked)
             self._fire_update("upload", path, operation_id)
-            return json_response({"success": True, "path": path})
+            return json_response({"success": True, "path": path, **({"metadata_warning": warning} if warning else {})})
         except Exception as err:
             _LOGGER.error("Atomic upload failed for %s: %s", path, err, exc_info=True)
             return json_message(str(err), status_code=500)

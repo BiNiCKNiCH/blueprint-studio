@@ -199,17 +199,6 @@ function _closeDeletedTabs(path, isFolder) {
   }
 }
 
-async function _syncOpenTabMtime(path) {
-  const tab = state.openTabs.find(item => item.path === path);
-  if (!tab || path.includes("://")) return;
-  try {
-    const response = await fetchWithAuth(`${API_BASE}?action=get_file_stat&path=${encodeURIComponent(path)}&_t=${Date.now()}`);
-    if (response?.success && response.mtime) {
-      tab.mtime = response.mtime;
-    }
-  } catch (_) {}
-}
-
 async function _refreshPath(path, action) {
   if (!path) return;
   const isFile = _looksLikeFile(path);
@@ -228,7 +217,7 @@ async function _refreshPath(path, action) {
       state.navigationHistory = state.navigationHistory.filter(item => !item.startsWith(path));
     }
   } else if (isFile) {
-    await _syncOpenTabMtime(path);
+    eventBus.emit('file:check-updates');
   }
 
   const reloadPath = action === "delete_folder" || action === "create_folder" || (!isFile && action !== "navigate")

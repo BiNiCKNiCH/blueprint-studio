@@ -75,6 +75,8 @@ async def get_file_stat(file_manager, params):
     path = params.get("path")
     if not path:
         return json_message("Missing path", status_code=400)
+    if params.get("include_revision") == "true":
+        return await file_manager.get_file_stat(path, include_revision=True)
     return await file_manager.get_file_stat(path)
 
 
@@ -113,8 +115,11 @@ async def search_stream(file_manager, params, request):
 async def write_file(file_manager, data, hass):
     """Write file content, with YAML reload hooks."""
     path, content = data.get("path"), data.get("content")
-    response = await file_manager.write_file(path, content)
-    if path and "/" not in path:
+    if data.get("expected_revision") is None:
+        response = await file_manager.write_file(path, content)
+    else:
+        response = await file_manager.write_file(path, content, expected_revision=data["expected_revision"])
+    if response.status < 400 and path and "/" not in path:
         if path == "automations.yaml":
             await hass.services.async_call("automation", "reload")
         elif path == "scripts.yaml":
@@ -169,9 +174,12 @@ async def upload_file(file_manager, data):
         _LOGGER.error("Blueprint Studio: upload_file missing path or content")
         return json_message("Missing path or content", status_code=400)
     args = (path, content, data.get("overwrite", False), data.get("is_base64", False))
-    if data.get("operation_id") is None:
-        return await file_manager.upload_file(*args)
-    return await file_manager.upload_file(*args, operation_id=data["operation_id"])
+    kwargs = {}
+    if data.get("operation_id") is not None:
+        kwargs["operation_id"] = data["operation_id"]
+    if data.get("last_modified") is not None:
+        kwargs["last_modified"] = data["last_modified"]
+    return await file_manager.upload_file(*args, **kwargs)
 
 
 async def upload_folder(file_manager, data):

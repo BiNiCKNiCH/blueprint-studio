@@ -1076,7 +1076,8 @@ export async function openSftpFile(connId, remotePath, noActivate = false) {
       isVideo: false,
       isAudio: false,
       mimeType: result.mime_type,
-      mtime: result.mtime
+      mtime: result.mtime,
+      revision: result.revision
     };
     eventBus.emit("tab:open", { tab: tab, noActivate: noActivate });
     operation.finish(t('sftp_ops.file_opened', { file: fileName }));
@@ -1111,8 +1112,9 @@ export async function saveSftpFile(tab, content, options = {}) {
     return false;
   }
   try {
-    const result = await callSftpApi('sftp_write', conn, { path: remotePath, content: request.content });
+    const result = await callSftpApi('sftp_write', conn, { path: remotePath, content: request.content, ...(tab.revision ? { expected_revision: tab.revision } : {}) });
     if (result.success) {
+      tab.revision = result.revision;
       if (!options.silentToast) showToast(t("toast.sftp_saved", { name: request.name }), 'success');
       tab.originalContent = request.content;
       if (tab.content === request.content) tab.modified = false;
@@ -1135,7 +1137,7 @@ export async function saveSftpFile(tab, content, options = {}) {
   }
 }
 
-export async function uploadSftpFile(connId, remotePath, content, overwrite = false, is_base64 = false, signal = null) {
+export async function uploadSftpFile(connId, remotePath, content, overwrite = false, is_base64 = false, signal = null, lastModified = null) {
   const conn = findConnection(connId);
   if (!conn) return { success: false, message: "Connection not found" };
   try {
@@ -1143,7 +1145,8 @@ export async function uploadSftpFile(connId, remotePath, content, overwrite = fa
       path: remotePath, 
       content, 
       overwrite,
-      is_base64
+      is_base64,
+      ...(Number.isSafeInteger(lastModified) ? { last_modified: lastModified } : {})
     }, { signal });
   } catch (e) {
     if (e?.name === 'AbortError') throw e;

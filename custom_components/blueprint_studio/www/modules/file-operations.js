@@ -61,17 +61,18 @@ export async function saveFile(path, content, options = {}) {
     openIcon: 'description',
   });
   try {
+    const existingTab = state.openTabs.find(t => t.path === request.path);
     const response = await fetchWithAuth(API_BASE, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "write_file", path: request.path, content: request.content }),
+      body: JSON.stringify({ action: "write_file", path: request.path, content: request.content, ...(existingTab?.revision ? { expected_revision: existingTab.revision } : {}) }),
     });
     if (!response?.success) throw new Error(saveFailure(response, 'Home Assistant rejected the file write'));
     
     // Update tab mtime if successful
-    if (response.mtime) {
+    if (response.mtime != null) {
         const tab = state.openTabs.find(t => t.path === request.path);
-        if (tab) tab.mtime = response.mtime;
+        if (tab) { tab.mtime = response.mtime; tab.revision = response.revision; }
     }
 
     if (request.path.endsWith('.editorconfig')) {

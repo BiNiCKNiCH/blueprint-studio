@@ -261,10 +261,10 @@ export function setFileTreeLoading(isLoading) {
 /**
  * Fetches file content from the server with caching
  */
-export async function loadFile(path) {
+export async function loadFile(path, force = false) {
     try {
       // 1. Check cache first
-      if (fileContentCache.has(path)) {
+      if (!force && fileContentCache.has(path)) {
           const cached = fileContentCache.get(path);
           if (Date.now() - cached.timestamp < 60000) {
               return cached.data;
@@ -354,6 +354,7 @@ export async function openFile(path, forceReload = false, noActivate = false, fo
           content: data.content,
           originalContent: data.content,
           mtime: data.mtime,
+          revision: data.revision,
           modified: false,
           history: null,
           cursor: null,
@@ -415,10 +416,11 @@ export async function openFile(path, forceReload = false, noActivate = false, fo
         }
 
         try {
-            const data = await loadFile(path);
+            const data = await loadFile(path, true);
             tab.content = data.content;
             tab.originalContent = data.content;
             tab.mtime = data.mtime;
+            tab.revision = data.revision;
             tab.modified = false;
             tab.history = null; 
         } catch (e) {
@@ -463,6 +465,7 @@ export async function openFile(path, forceReload = false, noActivate = false, fo
             content,
             originalContent: content,
             mtime: data.mtime,
+            revision: data.revision,
             modified: false,
             history: null,
             cursor: null,

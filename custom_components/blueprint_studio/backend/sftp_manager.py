@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import hashlib
 import logging
 import os
 import posixpath
@@ -50,6 +51,22 @@ def _sftp_safe_exec(operation: str, operation_func: Callable) -> dict:
     except Exception as exc:
         _LOGGER.error("SFTP %s failed: %s", operation, exc)
         return {"success": False, "message": str(exc)}
+
+
+def _set_upload_mtime(handle, milliseconds):
+    """Use SFTP v3 handle SETSTAT, which has whole-second precision."""
+    if milliseconds is None:
+        return None
+    try:
+        seconds = milliseconds // 1000
+        old = handle.stat()
+        handle.utime((old.st_atime, seconds))
+        actual = handle.stat().st_mtime
+        if actual * 1000 != milliseconds:
+            return "Modification time was rounded by the SFTP server (whole seconds)"
+    except Exception as err:
+        return f"Modification time could not be set on the SFTP server: {err}"
+    return None
 
 
 class SftpManager:
@@ -471,24 +488,32 @@ class SftpManager:
                     content = fh.read()
                 attr = sftp.stat(path)
                 mime_type = mimetypes.guess_type(path)[0]
+                revision = hashlib.sha256(content.encode("utf-8") if isinstance(content, str) else content).hexdigest()
                 if is_binary:
-                    return {"success": True, "content": base64.b64encode(content).decode(), "is_base64": True, "mime_type": mime_type or "application/octet-stream", "mtime": attr.st_mtime}
+                    return {"success": True, "content": base64.b64encode(content).decode(), "is_base64": True, "mime_type": mime_type or "application/octet-stream", "mtime": attr.st_mtime, "revision": revision}
                 if isinstance(content, bytes):
                     content = content.decode("utf-8", errors="replace")
-                return {"success": True, "content": content, "is_base64": False, "mime_type": mime_type or "text/plain;charset=utf-8", "mtime": attr.st_mtime}
+                return {"success": True, "content": content, "is_base64": False, "mime_type": mime_type or "text/plain;charset=utf-8", "mtime": attr.st_mtime, "revision": revision}
         return _sftp_safe_exec("read_file", op)
 
-    def write_file(self, host: str, port: int, username: str, auth: dict, path: str, content: str) -> dict:
+    def write_file(self, host: str, port: int, username: str, auth: dict, path: str, content: str, expected_revision: str | None = None) -> dict:
         """Write content to a remote file. Returns {success}."""
         def op():
             with self._get_connection(host, port, username, auth) as (_, sftp):
                 encoded = content.encode("utf-8") if isinstance(content, str) else content
+                if expected_revision is not None:
+                    with sftp.open(path, "rb") as existing:
+                        digest = hashlib.sha256()
+                        while chunk := existing.read(1024 * 1024):
+                            digest.update(chunk)
+                    if digest.hexdigest() != expected_revision:
+                        return {"success": False, "message": "File changed externally; reload before saving", "status_code": 409}
                 with sftp.open(path, "w") as fh:
                     fh.write(encoded)
-                return {"success": True}
+                return {"success": True, "revision": hashlib.sha256(encoded).hexdigest()}
         return _sftp_safe_exec("write_file", op)
 
-    def create_file(self, host: str, port: int, username: str, auth: dict, path: str, content: str = "", overwrite: bool = False, is_base64: bool = False) -> dict:
+    def create_file(self, host: str, port: int, username: str, auth: dict, path: str, content: str = "", overwrite: bool = False, is_base64: bool = False, last_modified: int | None = None) -> dict:
         """Create a new remote file. Returns {success}."""
         def op():
             with self._get_connection(host, port, username, auth) as (_, sftp):
@@ -505,7 +530,9 @@ class SftpManager:
 
                 with sftp.open(path, mode) as fh:
                     fh.write(data)
-                return {"success": True}
+                    fh.flush()
+                    warning = _set_upload_mtime(fh, last_modified)
+                return {"success": True, **({"metadata_warning": warning} if warning else {})}
         return _sftp_safe_exec("create_file", op)
 
     def create_file_raw(self, host: str, port: int, username: str, auth: dict, path: str, data: bytes, overwrite: bool = False) -> dict:
@@ -523,7 +550,7 @@ class SftpManager:
                 return {"success": True}
         return _sftp_safe_exec("create_file_raw", op)
 
-    def create_file_from_path(self, host: str, port: int, username: str, auth: dict, path: str, source_path: Path, overwrite: bool = False) -> dict:
+    def create_file_from_path(self, host: str, port: int, username: str, auth: dict, path: str, source_path: Path, overwrite: bool = False, last_modified: int | None = None) -> dict:
         """Stream a local spool to a remote sibling and commit it after close."""
         def op():
             with self._get_connection(host, port, username, auth) as (_, sftp):
@@ -540,6 +567,7 @@ class SftpManager:
                         while chunk := source.read(1024 * 1024):
                             target.write(chunk)
                         target.flush()
+                        warning = _set_upload_mtime(target, last_modified)
                     if overwrite and hasattr(sftp, "posix_rename"):
                         sftp.posix_rename(remote_temp, path)
                     else:
@@ -555,7 +583,7 @@ class SftpManager:
                     except Exception:
                         pass
                     raise
-                return {"success": True}
+                return {"success": True, **({"metadata_warning": warning} if warning else {})}
         return _sftp_safe_exec("create_file_from_path", op)
 
     def upload_folder(self, host: str, port: int, username: str, auth: dict, path: str, zip_data: str, mode: str = "merge", overwrite: bool = False) -> dict:

@@ -28,17 +28,20 @@ export async function checkFileUpdates() {
   // Skip polling for virtual paths (SFTP, Terminal, etc.)
   if (state.activeTab.path.includes("://")) return;
 
+  const tab = state.activeTab;
   try {
-    const response = await fetchWithAuth(`${API_BASE}?action=get_file_stat&path=${encodeURIComponent(state.activeTab.path)}&_t=${Date.now()}`);
-    if (response.success && response.mtime) {
+    const response = await fetchWithAuth(`${API_BASE}?action=get_file_stat&path=${encodeURIComponent(tab.path)}${tab.revision != null ? "&include_revision=true" : ""}&_t=${Date.now()}`);
+    if (state.activeTab !== tab) return;
+    if (response.success && response.mtime != null) {
       // Initialize mtime if missing (first run or legacy tab)
-      if (!state.activeTab.mtime) {
+      if (state.activeTab.mtime == null) {
         state.activeTab.mtime = response.mtime;
+        state.activeTab.revision = response.revision;
         return;
       }
 
       // If we have a stored mtime and the new one is different
-      if (state.activeTab.mtime !== response.mtime) {
+      if (state.activeTab.mtime !== response.mtime || (state.activeTab.revision != null && response.revision != null && state.activeTab.revision !== response.revision)) {
         if (!state.activeTab.modified) {
           const path = state.activeTab.path;
           state.activeTab.externallyChanged = true;

@@ -57,6 +57,7 @@ dmypy.json
 /test/*
 !/tests/
 /tests/*
+!/tests/test_upload_mtime.py
 !/tests/folder_drop.py
 !/tests/local_drop_contract.py
 !/tests/js/

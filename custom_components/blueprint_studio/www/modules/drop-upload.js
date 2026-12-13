@@ -43,6 +43,7 @@ export async function processFolderDrop(entries, targetFolder = null) {
   const controller = new AbortController();
   let overwriteAll = false;
   let completed = 0;
+  let metadataWarnings = 0;
   let touched = false;
   let uncertain = false;
   let progress;
@@ -156,10 +157,14 @@ export async function processFolderDrop(entries, targetFolder = null) {
         if (!result?.success) throw new Error(result?.message || `Unable to upload ${path}`);
         touched = true;
         completed++;
+        if (result.metadata_warning) {
+          metadataWarnings++;
+          showToast(t("toast.upload_mtime_warning", { file: relative, error: result.metadata_warning }), "warning", 10000);
+        }
       },
     });
-    progress.finish(t('transfer.upload_complete'));
-    showToast(t('toast.upload_success'), 'success');
+    progress.finish(t(metadataWarnings ? 'transfer.upload_mtime_warning' : 'transfer.upload_complete'));
+    if (!metadataWarnings) showToast(t('toast.upload_success'), 'success');
   } catch (error) {
     const detail = `${error?.message || String(error)} (${completed} completed)`;
     if (error?.name === 'AbortError' || controller.signal.aborted) {

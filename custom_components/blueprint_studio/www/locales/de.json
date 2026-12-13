@@ -735,5 +735,7 @@
   "onboarding.settings_later": "Dies kann später in den Einstellungen geändert werden.",
   "onboarding.paused": "Einführung pausiert. Fortsetzen unter Einstellungen > Erweitert.",
   "diff.change_position.one": "{current} / {count} Unterschied",
-  "diff.change_position.other": "{current} / {count} Unterschiede"
+  "diff.change_position.other": "{current} / {count} Unterschiede",
+  "toast.upload_mtime_warning": "Inhalt für {file} hochgeladen, aber das Änderungsdatum wurde nicht erhalten: {error}",
+  "transfer.upload_mtime_warning": "Upload mit Warnungen zum Änderungsdatum abgeschlossen"
 }

@@ -24,7 +24,7 @@ const result = await esbuild.build({
 });
 const mod = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
 const makeDir = (name, children = []) => ({name,isDirectory:true,createReader(){let done=false; return {readEntries(ok){ok(done ? [] : (done=true, children));}}}});
-const makeFile = name => ({name,isFile:true,file(ok){ok({name,size:3})}});
+const makeFile = name => ({name,isFile:true,file(ok){ok({name,size:3,lastModified:946684800123})}});
 function setup({ remote=false, conflict=false, deny=false, fail=false, symlink=false, cancel=false, remoteListing=null, chooseAll=false, existingDirs=[], mkdirResult=null } = {}) {
   const dirs = new Set([remote ? '/dest' : 'dest']);
   for (const dir of existingDirs) dirs.add(dir);
@@ -45,7 +45,7 @@ function setup({ remote=false, conflict=false, deny=false, fail=false, symlink=f
       return {success:true, folders, files:symlink ? [{name:'top.txt', isSymlink:true}] : [], ...(remote ? {symlink_metadata:true} : {})};
     },
     async upload(isRemote, path, file, overwrite) {
-      written.push({isRemote,path,name:file.name,overwrite});
+      written.push({isRemote,path,name:file.name,overwrite,lastModified:file.lastModified});
       if (cancel) h.options.onCancel();
       if (fail) throw new Error('network failed');
       if (conflict && !overwrite) return {status:409};
@@ -60,6 +60,7 @@ for (const remote of [false,true]) {
   await mod.processFolderDrop(tree, remote ? 'sftp://conn/dest' : 'dest');
   assert.deepEqual(written.map(x=>x.path), [remote?'/dest/folder/a.txt':'dest/folder/a.txt',remote?'/dest/folder/nested/b.bin':'dest/folder/nested/b.bin',remote?'/dest/top.txt':'dest/top.txt']);
   assert.ok(dirs.has(remote?'/dest/folder/empty':'dest/folder/empty'));
+  assert.ok(written.every(item => item.lastModified === 946684800123));
   assert.equal(progress.at(-1)[0], 'finish');
   assert.equal(remote ? h.refreshed : h.events.length, 1);
 }

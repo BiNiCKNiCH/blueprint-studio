@@ -34,6 +34,13 @@ def validate_operation_id(value: Any) -> None:
         raise ValidationError("Invalid operation_id") from None
 
 
+def validate_last_modified(value: Any) -> int | None:
+    """Optional Unix time in milliseconds, including dates before the epoch."""
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+        raise ValidationError("Invalid last_modified")
+    return value
+
+
 class ConflictError(TransportError):
     code = "conflict"
     status = 409
@@ -367,6 +374,12 @@ def validate_action(
     data = dict(values)
     if action in {"create_folder", "upload_file"}:
         validate_operation_id(data.get("operation_id"))
+    if action in {"upload_file", "sftp_create"} and "last_modified" in data:
+        validate_last_modified(data["last_modified"])
+    if action in {"write_file", "sftp_write"} and "expected_revision" in data:
+        import re
+        if not isinstance(data["expected_revision"], str) or not re.fullmatch(r"[0-9a-f]{64}", data["expected_revision"]):
+            raise ValidationError("Invalid expected_revision")
     schema = ACTION_SCHEMAS[action]
     for field in schema.required:
         if (
